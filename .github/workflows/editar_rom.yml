@@ -1,120 +1,59 @@
-name: Limpeza Total 100% ROM a5xelte
-
-on:
-  workflow_dispatch:
-
+name: Limpar ROM a5xelte
+on: [workflow_dispatch]
 jobs:
-  full-clean-rom:
+  build:
     runs-on: ubuntu-22.04
-
     steps:
-      - name: Instalar ferramentas e chaves AOSP
+      - name: Executar Limpeza Total
         run: |
-          sudo apt-get update
-          sudo apt-get install -y openjdk-11-jdk brotli zip unzip wget python3 p7zip-full android-sdk-libsparse-utils apksigner curl jq
-          sudo wget https://githubusercontent.com -O /usr/local/bin/apktool
-          sudo wget https://github.com -O /usr/local/bin/apktool.jar
+          sudo apt-get update && sudo apt-get install -y openjdk-11-jdk brotli zip unzip wget python3 p7zip-full android-sdk-libsparse-utils apksigner curl jq
+          sudo wget -q https://githubusercontent.com -O /usr/local/bin/apktool
+          sudo wget -q https://github.com -O /usr/local/bin/apktool.jar
           sudo chmod +x /usr/local/bin/apktool /usr/local/bin/apktool.jar
-          git clone https://github.com ~/sdat2img
-          git clone https://github.com ~/img2sdat
-          mkdir -p ~/keys
-          wget https://githubusercontent.com -O ~/keys/platform.x509.pem
-          wget https://githubusercontent.com -O ~/keys/platform.pk8
-
-      - name: Baixar e montar a imagem do sistema
-        run: |
-          mkdir -p ~/rom_work/extracted ~/rom_work/sys_mount
+          git clone -q https://github.com ~/sdat2img
+          git clone -q https://github.com ~/img2sdat
+          mkdir -p ~/keys ~/rom_work/extracted ~/rom_work/sys_mount ~/rom_work/apk_work
+          wget -q https://githubusercontent.com -O ~/keys/platform.x509.pem
+          wget -q https://githubusercontent.com -O ~/keys/platform.pk8
           cd ~/rom_work
           wget -O rom_original.zip "https://timschumi.net"
-          unzip rom_original.zip -d extracted/
-          if [ -f extracted/system.new.dat.br ]; then
-            brotli --decompress extracted/system.new.dat.br -o extracted/system.new.dat
-          fi
+          unzip -q rom_original.zip -d extracted/
+          [ -f extracted/system.new.dat.br ] && brotli --decompress extracted/system.new.dat.br -o extracted/system.new.dat
           python3 ~/sdat2img/sdat2img.py extracted/system.transfer.list extracted/system.new.dat system.img
           sudo mount -o loop system.img sys_mount/
-
-      - name: 1. Limpar propriedades (build.prop) e assinar como release-keys
-        run: |
           SYS=~/rom_work/sys_mount/system
           for prop in $(sudo find $SYS -name "*.prop"); do
-            sudo sed -i '/ro\.lineage\./d' "$prop"
-            sudo sed -i '/lineage\./d' "$prop"
-            sudo sed -i 's/lineage_/aosp_/g' "$prop"
-            sudo sed -i 's/LineageOS/Android/g' "$prop"
-            sudo sed -i 's/test-keys/release-keys/g' "$prop"
-            sudo sed -i 's/userdebug/user/g' "$prop"
+            sudo sed -i '/ro\.lineage\./d;/lineage\./d;s/lineage_/aosp_/g;s/LineageOS/Android/g;s/test-keys/release-keys/g;s/userdebug/user/g' "$prop"
           done
-
-      - name: 2. Limpar permissoes XML, Sysconfig e Scripts Init (.rc)
-        run: |
-          SYS=~/rom_work/sys_mount/system
           sudo find $SYS/etc -depth -name "*lineage*" -exec bash -c 'mv "$0" "${0//lineage/aosp}"' {} \;
-          sudo find $SYS/etc -type f \( -name "*.xml" -o -name "*.rc" \) -exec sed -i 's/lineageos\.permission\./android.permission.sys./g' {} +
-          sudo find $SYS/etc -type f \( -name "*.xml" -o -name "*.rc" \) -exec sed -i 's/org\.lineageos\./org.aosp./g' {} +
-          sudo find $SYS/etc -type f \( -name "*.xml" -o -name "*.rc" \) -exec sed -i 's/lineagelivedisplay/customdisplay/g' {} +
-          sudo find $SYS/etc -type f \( -name "*.xml" -o -name "*.rc" \) -exec sed -i 's/lineagehardware/customhardware/g' {} +
-
-      - name: 3. Edicao segura + Assinatura uniforme (Sem fechar SystemUI)
-        run: |
-          SYS=~/rom_work/sys_mount/system
-          mkdir -p ~/rom_work/apk_work
+          sudo find $SYS/etc -type f \( -name "*.xml" -o -name "*.rc" \) -exec sed -i 's/lineageos\.permission\./android.permission.sys./g;s/org\.lineageos\./org.aosp./g;s/lineagelivedisplay/customdisplay/g;s/lineagehardware/customhardware/g' {} +
           cd ~/rom_work/apk_work
-
           sudo cp $SYS/framework/framework-res.apk .
           apktool if framework-res.apk
           apksigner sign --key ~/keys/platform.pk8 --cert ~/keys/platform.x509.pem --out signed_framework-res.apk framework-res.apk
-          sudo cp signed_framework-res.apk $SYS/framework/framework-res.apk
-          sudo chmod 0644 $SYS/framework/framework-res.apk
-
-          if [ -f $SYS/framework/org.lineageos.platform-res.apk ]; then
-            sudo cp $SYS/framework/org.lineageos.platform-res.apk .
-            apktool if org.lineageos.platform-res.apk
-          fi
-
+          sudo cp signed_framework-res.apk $SYS/framework/framework-res.apk && sudo chmod 0644 $SYS/framework/framework-res.apk
+          [ -f $SYS/framework/org.lineageos.platform-res.apk ] && sudo cp $SYS/framework/org.lineageos.platform-res.apk . && apktool if org.lineageos.platform-res.apk
           sudo find $SYS/framework $SYS/priv-app $SYS/app -type f \( -name "*.apk" -o -name "*.jar" \) | while read -r target; do
             if grep -qE "lineagelivedisplay|lineagehardware|lineageos\.permission\." "$target"; then
-              echo "Processando e assinando: $target"
               base=$(basename "$target")
               sudo cp "$target" "./$base"
               apktool d "$base" -o "${base}_out" -f
-
-              find "${base}_out" -type f -name "*.smali" -exec sed -i 's/"lineagelivedisplay"/"customdisplay"/g' {} +
-              find "${base}_out" -type f -name "*.smali" -exec sed -i 's/"lineagehardware"/"customhardware"/g' {} +
+              find "${base}_out" -type f -name "*.smali" -exec sed -i 's/"lineagelivedisplay"/"customdisplay"/g;s/"lineagehardware"/"customhardware"/g' {} +
               find "${base}_out" -type f \( -name "*.smali" -o -name "*.xml" \) -exec sed -i 's/lineageos\.permission\./android.permission.sys./g' {} +
-
               apktool b "${base}_out" -o "unsigned_$base"
-
               if [[ "$base" == *.apk ]]; then
                 apksigner sign --key ~/keys/platform.pk8 --cert ~/keys/platform.x509.pem --out "new_$base" "unsigned_$base"
               else
-                mkdir -p orig_meta
-                unzip -q "$base" "META-INF/*" -d orig_meta/ || true
-                cp "unsigned_$base" "new_$base"
-                (cd orig_meta && zip -qr "../new_$base" META-INF) || true
-                rm -rf orig_meta
+                mkdir -p orig_meta && unzip -q "$base" "META-INF/*" -d orig_meta/ || true
+                cp "unsigned_$base" "new_$base" && (cd orig_meta && zip -qr "../new_$base" META-INF) || true && rm -rf orig_meta
               fi
-
-              if [ -f "new_$base" ]; then
-                sudo cp "new_$base" "$target"
-                sudo chmod 0644 "$target"
-              else
-                echo "Erro fatal ao gerar $base!"
-                exit 1
-              fi
+              [ -f "new_$base" ] && sudo cp "new_$base" "$target" && sudo chmod 0644 "$target" || exit 1
               rm -rf "$base" "${base}_out" "unsigned_$base" "new_$base"
             fi
           done
-
-      - name: 4. Reempacotar ROM e gerar link de download
-        run: |
-          cd ~/rom_work
-          sudo umount sys_mount/
-          e2fsck -fy system.img || true
+          cd ~/rom_work && sudo umount sys_mount/ && e2fsck -fy system.img || true
           python3 ~/img2sdat/img2sdat.py system.img -o extracted/ -v 4
-          rm -f extracted/system.new.dat.br
-          brotli -q 6 extracted/system.new.dat -o extracted/system.new.dat.br
-          rm -f extracted/system.new.dat
-          cd extracted
-          zip -r9 ~/rom_work/ROM_100_Limpa_a5xelte.zip .
+          rm -f extracted/system.new.dat.br && brotli -q 6 extracted/system.new.dat -o extracted/system.new.dat.br && rm -f extracted/system.new.dat
+          cd extracted && zip -r9 ~/rom_work/ROM_100_Limpa_a5xelte.zip .
           SERVER=$(curl -s https://gofile.io | jq -r '.data.servers.name')
           curl -F "file=@$HOME/rom_work/ROM_100_Limpa_a5xelte.zip" "https://${SERVER}.gofile.io/contents/uploadfile"
